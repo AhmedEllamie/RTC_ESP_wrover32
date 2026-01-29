@@ -31,21 +31,40 @@ void setup() {
 }
 
 void loop() {
-  DateTime now = rtc.now();
+  static DateTime lastRtc((uint32_t)0);
+  static uint32_t lastRtcMillis = 0;
+  static bool first = true;
+
+  if (first || (millis() - lastRtcMillis >= 1000)) {
+    lastRtc = rtc.now();
+    lastRtcMillis = millis();
+    first = false;
+  }
+
+  uint32_t elapsedMs = millis() - lastRtcMillis;
+  uint32_t extraSec = elapsedMs / 1000;
+  uint32_t hundredths = (elapsedMs % 1000) / 10;
+  DateTime displayTime(lastRtc.unixtime() + extraSec);
 
   Serial.print("Date: ");
-  Serial.print(now.year());
+  Serial.print(displayTime.year());
   Serial.print("-");
-  Serial.print(now.month());
+  Serial.print(displayTime.month());
   Serial.print("-");
-  Serial.print(now.day());
+  Serial.print(displayTime.day());
 
   Serial.print("  Time: ");
-  Serial.print(now.hour());
+  if (displayTime.hour() < 10) Serial.print("0");
+  Serial.print(displayTime.hour());
   Serial.print(":");
-  Serial.print(now.minute());
+  if (displayTime.minute() < 10) Serial.print("0");
+  Serial.print(displayTime.minute());
   Serial.print(":");
-  Serial.println(now.second());
+  if (displayTime.second() < 10) Serial.print("0");
+  Serial.print(displayTime.second());
+  Serial.print(".");
+  if (hundredths < 10) Serial.print("0");
+  Serial.println(hundredths);
 
-  delay(1000);
+  delay(100);  // 100 ms update = 10 Hz
 }
