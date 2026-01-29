@@ -1,0 +1,23 @@
+# PlatformIO
+.pio/
+.piolibdeps/
+.piolibbuild/
+.vscode/.browse.ccl
+.vscode/c_cpp_properties.json
+.vscode/launch.json
+.vscode/ipch
+
+# Build
+build/
+*.o
+*.elf
+*.bin
+
+# IDE / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
