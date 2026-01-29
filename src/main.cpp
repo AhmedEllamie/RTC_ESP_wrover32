@@ -2,11 +2,6 @@
 #include <Wire.h>
 #include "RTClib.h"
 
-#if ARDUINO_USB_CDC_ON_BOOT
-#include "HWCDC.h"
-HWCDC Serial;
-#endif
-
 RTC_DS3231 rtc;
 
 // ESP32-C3 Mini I2C pins (no dedicated I2C - use any GPIO)
