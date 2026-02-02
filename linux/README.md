@@ -59,6 +59,17 @@ Keep NTP enabled so time stays accurate after boot:
 sudo timedatectl set-ntp true
 ```
 
+## Setting RTC when battery has run out (web UI)
+
+If the RTC backup battery is dead, the ESP32 starts a **WiFi AP** and a **web server** so you can set the date/time manually:
+
+1. Power the ESP32 and wait for it to boot.
+2. On your phone or laptop, connect to Wi‑Fi **SSID: `RTC-Setup`**, password: **`settime123`**.
+3. Open a browser and go to **http://192.168.4.1** (or the IP shown in the Serial Monitor).
+4. Use the form to set the correct date and time, then click **Set RTC**.
+
+After that, the RTC keeps time until the next power loss. You can change the AP name/password in `src/main.cpp` (`AP_SSID`, `AP_PASSWORD`).
+
 ## Firmware side
 
 The ESP32 firmware must be built with the **query mode** in `main.cpp`: when it receives any character on serial (e.g. `T`), it replies with exactly one line in the format Linux expects:
