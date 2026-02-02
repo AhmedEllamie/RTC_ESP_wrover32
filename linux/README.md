@@ -1,0 +1,76 @@
+# Ubuntu: sync time from RTC at boot, then NTP
+
+This uses your external RTC (ESP32-C3 + DS3231 over serial) to set the system time **once at boot**. After that, NTP (e.g. `systemd-timesyncd`) keeps time accurate.
+
+## Flow
+
+1. **Boot** → `rtc-sync.service` runs early.
+2. **Script** opens serial, sends `T`, reads `TIME=YYYY-MM-DDTHH:MM:SS`, sets system time.
+3. **NTP** runs as usual and keeps time in sync.
+
+## Setup on Ubuntu
+
+### 1. Install script and service
+
+```bash
+sudo cp rtc-sync.sh /usr/local/bin/
+sudo chmod +x /usr/local/bin/rtc-sync.sh
+sudo cp rtc-sync.service /etc/systemd/system/
+```
+
+### 2. Set the serial device
+
+Find your device (ESP32-C3 usually shows as `ttyUSB0` or `ttyACM0`):
+
+```bash
+ls /dev/ttyUSB* /dev/ttyACM* 2>/dev/null
+# Or stable by-id (recommended):
+ls /dev/serial/by-id/
+```
+
+Edit the service to use your device:
+
+```bash
+sudo systemctl edit --full rtc-sync.service
+```
+
+Set (for example):
+
+```ini
+Environment="RTC_SERIAL_DEV=/dev/serial/by-id/usb-Your_Device_ID_here"
+```
+
+Or keep the default `/dev/ttyUSB0` if that’s correct on your machine.
+
+### 3. Enable and test
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable rtc-sync.service
+# Test once (RTC must be connected over USB/serial):
+sudo /usr/local/bin/rtc-sync.sh
+```
+
+### 4. NTP
+
+Keep NTP enabled so time stays accurate after boot:
+
+```bash
+sudo timedatectl set-ntp true
+```
+
+## Firmware side
+
+The ESP32 firmware must be built with the **query mode** in `main.cpp`: when it receives any character on serial (e.g. `T`), it replies with exactly one line in the format Linux expects:
+
+```text
+2026-02-02 12:34:56
+```
+
+That’s already implemented in this repo.
+
+## Troubleshooting
+
+- **No `/dev/ttyUSB0`**: Plug the RTC USB; check `dmesg` and `ls /dev/serial/by-id/`. Use that path in `RTC_SERIAL_DEV`.
+- **Permission denied**: Add your user to `dialout` for manual runs: `sudo usermod -aG dialout $USER` (log out/in). The service runs as root.
+- **No TIME= response**: Ensure the device is running the updated firmware and that baud rate is 115200 (`RTC_BAUD=115200` in the service).
