@@ -15,6 +15,11 @@ WebServer server(80);
 #define AP_SSID     "RTC-Setup"
 #define AP_PASSWORD "P@ssw0rd"
 
+// Last received data (shown on webpage)
+#define RECV_BUF_SIZE 256
+String lastSerialReceived;
+String lastWebSetReceived;
+
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS"
 void sendTimeQueryResponse(const DateTime& dt);
 void handleRoot();
@@ -86,7 +91,26 @@ button:hover{background:#c73e54;}
 </form>
 <div class="msg">)rawliteral";
   if (server.hasArg("ok")) html += "Time updated.";
-  html += R"rawliteral(</div></body></html>)rawliteral";
+  html += R"rawliteral(
+</div>
+<div class="box"><strong>Last received</strong><br>
+<small>Serial: )rawliteral";
+  if (lastSerialReceived.length()) {
+    String esc;
+    esc.reserve(lastSerialReceived.length() + 16);
+    for (unsigned i = 0; i < lastSerialReceived.length(); i++) {
+      char c = lastSerialReceived[i];
+      if (c >= 32 && c < 127) esc += c;
+      else if (c == '\r') esc += "\\r";
+      else if (c == '\n') esc += "\\n";
+      else { esc += "\\x"; uint8_t u = (uint8_t)c; if (u < 16) esc += "0"; esc += String(u, HEX); }
+    }
+    html += esc;
+  } else html += "(none yet)";
+  html += R"rawliteral(</small><br>
+<small>Web set: )rawliteral";
+  html += lastWebSetReceived.length() ? lastWebSetReceived : "(none yet)";
+  html += R"rawliteral(</small></div></body></html>)rawliteral";
 
   server.send(200, "text/html", html);
 }
@@ -101,6 +125,7 @@ void handleSetTime() {
   int y, m, d, h, min, s = 0;
   if (sscanf(dtStr.c_str(), "%d-%d-%dT%d:%d:%d", &y, &m, &d, &h, &min, &s) < 5)
     sscanf(dtStr.c_str(), "%d-%d-%dT%d:%d", &y, &m, &d, &h, &min);
+  lastWebSetReceived = dtStr;
   if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
       h >= 0 && h <= 23 && min >= 0 && min <= 59 && s >= 0 && s <= 59) {
     rtc.adjust(DateTime(y, m, d, h, min, s));
@@ -113,12 +138,17 @@ void handleSetTime() {
 void loop() {
   server.handleClient();
 
-  if (!Serial.available()) {
+  if (Serial.available()) {
+    while (Serial.available()) {
+      char c = (char)Serial.read();
+      lastSerialReceived += c;
+      if (lastSerialReceived.length() > RECV_BUF_SIZE)
+        lastSerialReceived = lastSerialReceived.substring(lastSerialReceived.length() - RECV_BUF_SIZE);
+    }
+    sendTimeQueryResponse(rtc.now());
+  } else {
     delay(10);
-    return;
   }
-  (void)Serial.read();
-  sendTimeQueryResponse(rtc.now());
 }
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS" (ready for date -s / timedatectl)
