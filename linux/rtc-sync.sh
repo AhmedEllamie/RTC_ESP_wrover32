@@ -16,26 +16,54 @@ stty -F "$SERIAL_DEV" "$BAUD" raw -echo 2>/dev/null || true
 exec 3<>"$SERIAL_DEV"
 
 # Request time: device replies with one line "YYYY-MM-DD HH:MM:SS"
-echo -n 'T' >&3
+#
+# Note: some firmware streams time continuously; others require a request.
+printf 'T\n' >&3
+
+TIMEOUT="${RTC_TIMEOUT:-5}"
+deadline=$((SECONDS + TIMEOUT))
 
 LINE=""
-while read -t 1 -r line <&3 2>/dev/null; do
-  if [[ "$line" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
-    LINE="$line"
-    break
+LAST_LINE=""
+while (( SECONDS < deadline )); do
+  if IFS= read -r -t 1 line <&3 2>/dev/null; then
+    # Handle CRLF line endings coming from the serial device
+    line="${line%$'\r'}"
+    LAST_LINE="$line"
+
+    if [[ "$line" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
+      LINE="$line"
+      break
+    fi
+
+    if [[ "${RTC_DEBUG:-0}" == "1" ]]; then
+      echo "rtc-sync: ignoring line: $line" >&2
+    fi
   fi
 done
 exec 3>&-
 
-if [[ ! "$LINE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}\ [0-9]{2}:[0-9]{2}:[0-9]{2}$ ]]; then
-  echo "rtc-sync: no time response from RTC (got: ${LINE:-<empty>})" >&2
+if [[ -z "$LINE" ]]; then
+  echo "rtc-sync: no time response from RTC within ${TIMEOUT}s (last line: ${LAST_LINE:-<empty>})" >&2
   exit 1
 fi
 
 TIMESTR="$LINE"
 
 if command -v timedatectl &>/dev/null; then
-  timedatectl set-time "$TIMESTR"
+  # If NTP/auto-sync is enabled, timedatectl will refuse to set the time.
+  # Work around by temporarily disabling it, then restore previous state.
+  ntp_before="$(timedatectl show -p NTP --value 2>/dev/null || true)"
+  if ! timedatectl set-time "$TIMESTR" 2>/dev/null; then
+    if [[ "${ntp_before,,}" == "yes" ]]; then
+      timedatectl set-ntp false 2>/dev/null || true
+      timedatectl set-time "$TIMESTR"
+      timedatectl set-ntp true 2>/dev/null || true
+    else
+      # Fall back to date(1) if timedatectl fails for any other reason.
+      date -s "$TIMESTR"
+    fi
+  fi
 else
   date -s "$TIMESTR"
 fi
