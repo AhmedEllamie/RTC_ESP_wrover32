@@ -138,6 +138,7 @@ void handleSetTime() {
 void loop() {
   server.handleClient();
 
+  // Consume any serial input (for display on web UI) but don't wait for it to send time
   if (Serial.available()) {
     while (Serial.available()) {
       char c = (char)Serial.read();
@@ -145,10 +146,11 @@ void loop() {
       if (lastSerialReceived.length() > RECV_BUF_SIZE)
         lastSerialReceived = lastSerialReceived.substring(lastSerialReceived.length() - RECV_BUF_SIZE);
     }
-    sendTimeQueryResponse(rtc.now());
-  } else {
-    delay(10);
   }
+
+  // Always send time (YYYY-MM-DD HH:MM:SS) without waiting for "T" or any trigger
+  sendTimeQueryResponse(rtc.now());
+  delay(1000);  // Send once per second to avoid flooding serial
 }
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS" (ready for date -s / timedatectl)

@@ -7,7 +7,7 @@ Before=time-sync.target systemd-timesyncd.service
 Type=oneshot
 # Set your serial device; use by-id for stable name, e.g.:
 # Environment="RTC_SERIAL_DEV=/dev/serial/by-id/usb-*"
-Environment="RTC_SERIAL_DEV=/dev/ttyUSB0"
+Environment="RTC_SERIAL_DEV=/dev/ttyTHS4"
 Environment="RTC_BAUD=115200"
 ExecStart=/usr/local/bin/rtc-sync.sh
 RemainAfterExit=yes

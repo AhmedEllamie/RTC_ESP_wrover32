@@ -4,7 +4,7 @@
 # Usage: RTC_SERIAL_DEV=/dev/ttyUSB0 ./rtc-sync.sh   (or leave default)
 
 set -e
-SERIAL_DEV="${RTC_SERIAL_DEV:-/dev/ttyUSB0}"
+SERIAL_DEV="${RTC_SERIAL_DEV:-/dev/ttyTHS4}"
 BAUD="${RTC_BAUD:-115200}"
 
 if [[ ! -e "$SERIAL_DEV" ]]; then

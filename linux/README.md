@@ -13,8 +13,8 @@ This uses your external RTC (ESP32-C3 + DS3231 over serial) to set the system ti
 ### 1. Install script and service
 
 ```bash
-sudo cp rtc-sync.sh /usr/local/bin/
-sudo chmod +x /usr/local/bin/rtc-sync.sh
+sudo cp rtc-sync.sh /usr/bin/
+sudo chmod +x /usr/bin/rtc-sync.sh
 sudo cp rtc-sync.service /etc/systemd/system/
 ```
 
@@ -48,7 +48,7 @@ Or keep the default `/dev/ttyUSB0` if that’s correct on your machine.
 sudo systemctl daemon-reload
 sudo systemctl enable rtc-sync.service
 # Test once (RTC must be connected over USB/serial):
-sudo /usr/local/bin/rtc-sync.sh
+sudo /usr/bin/rtc-sync.sh
 ```
 
 ### 4. NTP
