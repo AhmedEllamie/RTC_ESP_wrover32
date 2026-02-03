@@ -1,5 +1,7 @@
 # Ubuntu: sync time from RTC at boot, then NTP
 
+**Author:** Ahmed Ellamie <ahmed.ellamiee@gmail.com>
+
 This uses your external RTC (ESP32-C3 + DS3231 over serial) to set the system time **once at boot**. After that, NTP (e.g. `systemd-timesyncd`) keeps time accurate.
 
 ## Flow
@@ -58,6 +60,42 @@ Keep NTP enabled so time stays accurate after boot:
 ```bash
 sudo timedatectl set-ntp true
 ```
+
+### 5. Verify it works
+
+**Manual run (one-shot check):**
+
+```bash
+# 1. Note current system time
+date
+
+# 2. See what the RTC is sending (optional; Ctrl+C to stop)
+timeout 2 cat /dev/ttyTHS4   # or your RTC_SERIAL_DEV
+
+# 3. Run the sync script (must have access to serial and set-time)
+sudo /usr/local/bin/rtc-sync.sh   # or /usr/bin/rtc-sync.sh if you installed there
+
+# 4. Check that time was set
+date
+```
+
+- **Success:** You see `rtc-sync: set time to YYYY-MM-DD HH:MM:SS` and `date` shows that time (or close, if NTP adjusts it).
+- **Failure:** You see `rtc-sync: no time response from RTC` (serial/device issue) or `Failed to set time` (NTP was enabled; the script should work around this).
+
+**If you use the systemd service (boot):**
+
+```bash
+# Service status
+sudo systemctl status rtc-sync.service
+
+# Last run and output
+sudo journalctl -u rtc-sync.service -n 20 --no-pager
+```
+
+- **Success:** Status is `active (exited)` and logs show `rtc-sync: set time to ...`.
+- **Failure:** Logs show the error (e.g. no serial device, no response, or set-time failure).
+
+**Quick sanity check:** After a reboot, run `date` — if it’s close to real time (not 1970 or 2000), RTC sync at boot worked (and NTP may have refined it).
 
 ## Setting RTC when battery has run out (web UI)
 

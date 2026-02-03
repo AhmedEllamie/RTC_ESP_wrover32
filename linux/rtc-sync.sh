@@ -2,6 +2,8 @@
 # Sync system time from external RTC (ESP32 + DS3231) over serial.
 # Run at boot; NTP keeps time accurate afterward.
 # Usage: RTC_SERIAL_DEV=/dev/ttyUSB0 ./rtc-sync.sh   (or leave default)
+#
+# Author: Ahmed Ellamie <ahmed.ellamiee@gmail.com>
 
 set -e
 SERIAL_DEV="${RTC_SERIAL_DEV:-/dev/ttyTHS4}"

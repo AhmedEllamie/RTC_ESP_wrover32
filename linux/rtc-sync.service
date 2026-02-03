@@ -1,3 +1,5 @@
+# Author: Ahmed Ellamie <ahmed.ellamiee@gmail.com>
+#
 [Unit]
 Description=Sync system time from external RTC (serial) at boot
 After=local-fs.target

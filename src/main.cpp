@@ -1,3 +1,7 @@
+/*
+ * Author: Ahmed Ellamie <ahmed.ellamiee@gmail.com>
+ */
+
 #include <Arduino.h>
 #include <Wire.h>
 #include <WiFi.h>

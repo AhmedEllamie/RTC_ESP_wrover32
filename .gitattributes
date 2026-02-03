@@ -1,2 +1,4 @@
+# Author: Ahmed Ellamie <ahmed.ellamiee@gmail.com>
+#
 # Shell scripts must use LF on all platforms (Linux service scripts)
 *.sh text eol=lf
