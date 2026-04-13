@@ -1,0 +1,135 @@
+/*
+ * Webpage template for RTC setup UI.
+ */
+#pragma once
+
+static const char WEBPAGE_TEMPLATE[] = R"rawliteral(
+<!DOCTYPE html>
+<html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RTC Set Time</title>
+<style>
+*{box-sizing:border-box}
+body{
+  margin:0;
+  font-family:Arial,sans-serif;
+  background:#1a1a2e;
+  color:#eee;
+}
+.page{
+  max-width:420px;
+  margin:0 auto;
+  padding:1rem;
+}
+.card{
+  background:#16213e;
+  border:1px solid #0f3460;
+  border-radius:12px;
+  padding:1rem;
+  margin:.9rem 0;
+}
+h1{
+  margin:.2rem 0 .5rem 0;
+  color:#e94560;
+  font-size:1.4rem;
+}
+.subtitle{
+  margin:0;
+  color:#b8c7ff;
+  font-size:.9rem;
+}
+.current{
+  color:#e94560;
+  font-size:1.15rem;
+  font-weight:700;
+}
+label{
+  display:block;
+  margin-bottom:.45rem;
+  color:#b8c7ff;
+  font-size:.92rem;
+}
+input[type=datetime-local]{
+  width:100%;
+  padding:.7rem .75rem;
+  border:1px solid #0f3460;
+  border-radius:8px;
+  background:#1a1a2e;
+  color:#eee;
+  font-size:1rem;
+}
+.actions{
+  display:grid;
+  gap:.6rem;
+  margin-top:.75rem;
+}
+button{
+  width:100%;
+  border:none;
+  border-radius:8px;
+  padding:.7rem .9rem;
+  font-size:.96rem;
+  font-weight:600;
+  cursor:pointer;
+  transition:background-color .2s ease, transform .04s ease;
+}
+button:active{transform:translateY(1px)}
+.btn-primary{background:#e94560;color:#fff}
+.btn-primary:hover{background:#c73e54}
+.btn-secondary{background:#0f3460;color:#fff}
+.btn-secondary:hover{background:#0c2b4f}
+.msg{
+  min-height:1.2rem;
+  color:#4ecca3;
+  font-size:.92rem;
+}
+.kv{
+  display:flex;
+  gap:.4rem;
+  margin:.3rem 0;
+  font-size:.86rem;
+  word-break:break-word;
+}
+.key{color:#b8c7ff;min-width:64px}
+</style></head><body>
+<main class="page">
+  <h1>RTC Date/Time</h1>
+  <p class="subtitle">Set your RTC quickly from this page.</p>
+
+  <section class="card">
+    <div class="current">Current: {{CURRENT_TIME}}</div>
+  </section>
+
+  <section class="card">
+    <form method="post" action="/set">
+      <label for="dt">Set date & time</label>
+      <input id="dt" type="datetime-local" name="dt" value="{{INPUT_DATETIME}}" step="1">
+      <div class="actions">
+        <button class="btn-primary" type="submit">Set Time Manually</button>
+        <button class="btn-secondary" type="button" onclick="setFromClientNow()">Use This Device Current Time</button>
+      </div>
+    </form>
+  </section>
+
+<script>
+function pad2(v){return v<10?"0"+v:v;}
+function setFromClientNow(){
+  const now = new Date();
+  const dt = now.getFullYear() + "-" + pad2(now.getMonth()+1) + "-" + pad2(now.getDate()) +
+             "T" + pad2(now.getHours()) + ":" + pad2(now.getMinutes()) + ":" + pad2(now.getSeconds());
+  const input = document.getElementById("dt");
+  input.value = dt;
+  input.form.submit();
+}
+</script>
+  <div class="card">
+    <div class="msg">{{STATUS_MSG}}</div>
+  </div>
+
+  <section class="card">
+    <strong>Last received</strong>
+    <div class="kv"><span class="key">Serial:</span><span>{{LAST_SERIAL}}</span></div>
+    <div class="kv"><span class="key">Web set:</span><span>{{LAST_WEB_SET}}</span></div>
+  </section>
+</main>
+</body></html>
+)rawliteral";
