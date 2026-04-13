@@ -96,7 +96,7 @@ button:active{transform:translateY(1px)}
   <p class="subtitle">Set your RTC quickly from this page.</p>
 
   <section class="card">
-    <div class="current">Current: {{CURRENT_TIME}}</div>
+    <div class="current">Current: <span id="currentTime">{{CURRENT_TIME}}</span></div>
   </section>
 
   <section class="card">
@@ -112,6 +112,29 @@ button:active{transform:translateY(1px)}
 
 <script>
 function pad2(v){return v<10?"0"+v:v;}
+function formatRtcDate(d){
+  return d.getFullYear() + "-" + pad2(d.getMonth()+1) + "-" + pad2(d.getDate()) +
+         " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds());
+}
+function parseRtcDate(text){
+  // Expected format: YYYY-MM-DD HH:MM:SS
+  const m = text.match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/);
+  if(!m) return null;
+  return new Date(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    Number(m[4]),
+    Number(m[5]),
+    Number(m[6])
+  );
+}
+let rtcDisplayDate = null;
+function tickRtcDisplay(){
+  if(!rtcDisplayDate) return;
+  rtcDisplayDate = new Date(rtcDisplayDate.getTime() + 1000);
+  document.getElementById("currentTime").textContent = formatRtcDate(rtcDisplayDate);
+}
 function setFromClientNow(){
   const now = new Date();
   const dt = now.getFullYear() + "-" + pad2(now.getMonth()+1) + "-" + pad2(now.getDate()) +
@@ -120,6 +143,13 @@ function setFromClientNow(){
   input.value = dt;
   input.form.submit();
 }
+window.addEventListener("DOMContentLoaded", function(){
+  const currentEl = document.getElementById("currentTime");
+  rtcDisplayDate = parseRtcDate(currentEl.textContent.trim());
+  if(rtcDisplayDate){
+    setInterval(tickRtcDisplay, 1000);
+  }
+});
 </script>
   <div class="card">
     <div class="msg">{{STATUS_MSG}}</div>
