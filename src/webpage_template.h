@@ -137,11 +137,21 @@ function tickRtcDisplay(){
 }
 function setFromClientNow(){
   const now = new Date();
-  const dt = now.getFullYear() + "-" + pad2(now.getMonth()+1) + "-" + pad2(now.getDate()) +
-             "T" + pad2(now.getHours()) + ":" + pad2(now.getMinutes()) + ":" + pad2(now.getSeconds());
+  const dtFull = now.getFullYear() + "-" + pad2(now.getMonth()+1) + "-" + pad2(now.getDate()) +
+                 "T" + pad2(now.getHours()) + ":" + pad2(now.getMinutes()) + ":" + pad2(now.getSeconds());
   const input = document.getElementById("dt");
-  input.value = dt;
-  input.form.submit();
+  input.value = dtFull.slice(0,16);
+
+  fetch("/set", {
+    method: "POST",
+    headers: {"Content-Type":"application/x-www-form-urlencoded"},
+    body: "dt=" + encodeURIComponent(dtFull)
+  }).then(function(){
+    window.location.href = "/?ok=1";
+  }).catch(function(){
+    // Fallback to normal form submit if fetch is unavailable.
+    input.form.submit();
+  });
 }
 window.addEventListener("DOMContentLoaded", function(){
   const currentEl = document.getElementById("currentTime");

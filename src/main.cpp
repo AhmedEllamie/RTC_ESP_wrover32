@@ -8,6 +8,8 @@
 #include <WebServer.h>
 #include "RTClib.h"
 #include "webpage_template.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 RTC_DS3231 rtc;
 WebServer server(80);
@@ -24,26 +26,40 @@ WebServer server(80);
 #define RECV_BUF_SIZE 256
 String lastSerialReceived;
 String lastWebSetReceived;
-unsigned long lastTimeSendMs = 0;
+SemaphoreHandle_t rtcMutex = nullptr;
+SemaphoreHandle_t stateMutex = nullptr;
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS"
 void sendTimeQueryResponse(const DateTime& dt);
 void handleRoot();
 void handleSetTime();
 void replaceToken(String& source, const char* token, const String& value);
+void taskWebServer(void* pv);
+void taskSerialRx(void* pv);
+void taskSerialTx(void* pv);
 
 void setup() {
   Serial.begin(115200);
   Wire.begin(I2C_SDA, I2C_SCL);
+  rtcMutex = xSemaphoreCreateMutex();
+  stateMutex = xSemaphoreCreateMutex();
+
+  if (rtcMutex == nullptr || stateMutex == nullptr) {
+    while (1)
+      delay(10);
+  }
 
   if (!rtc.begin()) {
     while (1)
       delay(10);
   }
 
-  if (rtc.lostPower()) {
+  if (xSemaphoreTake(rtcMutex, portMAX_DELAY) == pdTRUE) {
+    if (rtc.lostPower()) {
     // Fallback to compile time; user can set via web UI
-    rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+      rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
+    }
+    xSemaphoreGive(rtcMutex);
   }
 
   // Start WiFi AP for web config
@@ -58,10 +74,19 @@ void setup() {
   server.begin();
   Serial.print("Web server started. Connect to " AP_SSID " and open http://");
   Serial.println(ip);
+
+  xTaskCreatePinnedToCore(taskWebServer, "web-server", 6144, nullptr, 2, nullptr, 1);
+  xTaskCreatePinnedToCore(taskSerialRx, "serial-rx", 4096, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(taskSerialTx, "serial-tx", 4096, nullptr, 1, nullptr, 0);
 }
 
 void handleRoot() {
-  DateTime now = rtc.now();
+  DateTime now(2000, 1, 1, 0, 0, 0);
+  if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    now = rtc.now();
+    xSemaphoreGive(rtcMutex);
+  }
+
   char dtInputBuf[32];
   snprintf(dtInputBuf, sizeof(dtInputBuf), "%04d-%02d-%02dT%02d:%02d",
            now.year(), now.month(), now.day(),
@@ -71,12 +96,20 @@ void handleRoot() {
            now.year(), now.month(), now.day(),
            now.hour(), now.minute(), now.second());
 
+  String serialSnapshot;
+  String webSetSnapshot;
+  if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    serialSnapshot = lastSerialReceived;
+    webSetSnapshot = lastWebSetReceived;
+    xSemaphoreGive(stateMutex);
+  }
+
   String serialEsc = "(none yet)";
-  if (lastSerialReceived.length()) {
+  if (serialSnapshot.length()) {
     serialEsc = "";
-    serialEsc.reserve(lastSerialReceived.length() + 16);
-    for (unsigned i = 0; i < lastSerialReceived.length(); i++) {
-      char c = lastSerialReceived[i];
+    serialEsc.reserve(serialSnapshot.length() + 16);
+    for (unsigned i = 0; i < serialSnapshot.length(); i++) {
+      char c = serialSnapshot[i];
       if (c >= 32 && c < 127) serialEsc += c;
       else if (c == '\r') serialEsc += "\\r";
       else if (c == '\n') serialEsc += "\\n";
@@ -89,7 +122,7 @@ void handleRoot() {
   replaceToken(html, "{{INPUT_DATETIME}}", String(dtInputBuf));
   replaceToken(html, "{{STATUS_MSG}}", server.hasArg("ok") ? "Time updated." : "");
   replaceToken(html, "{{LAST_SERIAL}}", serialEsc);
-  replaceToken(html, "{{LAST_WEB_SET}}", lastWebSetReceived.length() ? lastWebSetReceived : "(none yet)");
+  replaceToken(html, "{{LAST_WEB_SET}}", webSetSnapshot.length() ? webSetSnapshot : "(none yet)");
   server.send(200, "text/html", html);
 }
 
@@ -119,11 +152,17 @@ void handleSetTime() {
     parsed = sscanf(dtStr.c_str(), "%d-%d-%dT%d:%d", &y, &m, &d, &h, &min);
     s = 0;
   }
-  lastWebSetReceived = dtStr;
+  if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+    lastWebSetReceived = dtStr;
+    xSemaphoreGive(stateMutex);
+  }
   if (parsed >= 5 &&
       y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
       h >= 0 && h <= 23 && min >= 0 && min <= 59 && s >= 0 && s <= 59) {
-    rtc.adjust(DateTime(y, m, d, h, min, s));
+    if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+      rtc.adjust(DateTime(y, m, d, h, min, s));
+      xSemaphoreGive(rtcMutex);
+    }
     Serial.println("RTC set via web: " + dtStr);
   }
   server.sendHeader("Location", "/?ok=1");
@@ -131,24 +170,7 @@ void handleSetTime() {
 }
 
 void loop() {
-  server.handleClient();
-
-  // Consume any serial input (for display on web UI) but don't wait for it to send time
-  if (Serial.available()) {
-    while (Serial.available()) {
-      char c = (char)Serial.read();
-      lastSerialReceived += c;
-      if (lastSerialReceived.length() > RECV_BUF_SIZE)
-        lastSerialReceived = lastSerialReceived.substring(lastSerialReceived.length() - RECV_BUF_SIZE);
-    }
-  }
-
-  // Send once per second without blocking web server handling.
-  unsigned long nowMs = millis();
-  if (nowMs - lastTimeSendMs >= 1000) {
-    lastTimeSendMs = nowMs;
-    sendTimeQueryResponse(rtc.now());
-  }
+  vTaskDelay(portMAX_DELAY);
 }
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS" (ready for date -s / timedatectl)
@@ -169,4 +191,45 @@ void sendTimeQueryResponse(const DateTime& dt) {
   Serial.print(':');
   if (dt.second() < 10) Serial.print('0');
   Serial.println(dt.second());
+}
+
+void taskWebServer(void* pv) {
+  (void)pv;
+  for (;;) {
+    server.handleClient();
+    vTaskDelay(pdMS_TO_TICKS(2));
+  }
+}
+
+void taskSerialRx(void* pv) {
+  (void)pv;
+  for (;;) {
+    if (Serial.available()) {
+      String chunk;
+      while (Serial.available()) {
+        chunk += (char)Serial.read();
+      }
+      if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        lastSerialReceived += chunk;
+        if (lastSerialReceived.length() > RECV_BUF_SIZE) {
+          lastSerialReceived = lastSerialReceived.substring(lastSerialReceived.length() - RECV_BUF_SIZE);
+        }
+        xSemaphoreGive(stateMutex);
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+void taskSerialTx(void* pv) {
+  (void)pv;
+  for (;;) {
+    DateTime now(2000, 1, 1, 0, 0, 0);
+    if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      now = rtc.now();
+      xSemaphoreGive(rtcMutex);
+      sendTimeQueryResponse(now);
+    }
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
 }
