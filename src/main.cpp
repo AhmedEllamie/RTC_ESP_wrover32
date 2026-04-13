@@ -24,6 +24,7 @@ WebServer server(80);
 #define RECV_BUF_SIZE 256
 String lastSerialReceived;
 String lastWebSetReceived;
+unsigned long lastTimeSendMs = 0;
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS"
 void sendTimeQueryResponse(const DateTime& dt);
@@ -106,12 +107,21 @@ void handleSetTime() {
     return;
   }
   String dtStr = server.arg("dt");
+  if (!dtStr.length()) {
+    server.sendHeader("Location", "/?ok=0");
+    server.send(302, "text/plain", "");
+    return;
+  }
   // Format: YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS
-  int y, m, d, h, min, s = 0;
-  if (sscanf(dtStr.c_str(), "%d-%d-%dT%d:%d:%d", &y, &m, &d, &h, &min, &s) < 5)
-    sscanf(dtStr.c_str(), "%d-%d-%dT%d:%d", &y, &m, &d, &h, &min);
+  int y = 0, m = 0, d = 0, h = 0, min = 0, s = 0;
+  int parsed = sscanf(dtStr.c_str(), "%d-%d-%dT%d:%d:%d", &y, &m, &d, &h, &min, &s);
+  if (parsed < 5) {
+    parsed = sscanf(dtStr.c_str(), "%d-%d-%dT%d:%d", &y, &m, &d, &h, &min);
+    s = 0;
+  }
   lastWebSetReceived = dtStr;
-  if (y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
+  if (parsed >= 5 &&
+      y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
       h >= 0 && h <= 23 && min >= 0 && min <= 59 && s >= 0 && s <= 59) {
     rtc.adjust(DateTime(y, m, d, h, min, s));
     Serial.println("RTC set via web: " + dtStr);
@@ -133,9 +143,12 @@ void loop() {
     }
   }
 
-  // Always send time (YYYY-MM-DD HH:MM:SS) without waiting for "T" or any trigger
-  sendTimeQueryResponse(rtc.now());
-  delay(1000);  // Send once per second to avoid flooding serial
+  // Send once per second without blocking web server handling.
+  unsigned long nowMs = millis();
+  if (nowMs - lastTimeSendMs >= 1000) {
+    lastTimeSendMs = nowMs;
+    sendTimeQueryResponse(rtc.now());
+  }
 }
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS" (ready for date -s / timedatectl)
