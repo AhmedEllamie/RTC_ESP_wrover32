@@ -13,10 +13,15 @@
 
 RTC_DS3231 rtc;
 WebServer server(80);
+HardwareSerial rtcUart(2);
 
 // ESP32-WROVER default I2C pins (change if your wiring differs)
 #define I2C_SDA 21
 #define I2C_SCL 22
+// UART2 pins for time forwarding (change to match your wiring)
+#define RTC_UART2_RX 16
+#define RTC_UART2_TX 17
+#define RTC_UART_BAUD 115200
 
 // WiFi AP for manual date/time set (when RTC battery is dead)
 #define AP_SSID     "RTC-Setup"
@@ -36,10 +41,13 @@ void handleSetTime();
 void replaceToken(String& source, const char* token, const String& value);
 void taskWebServer(void* pv);
 void taskSerialRx(void* pv);
-void taskSerialTx(void* pv);
+void taskUart2Tx(void* pv);
+void taskUsbTx(void* pv);
+void sendTimeToPort(Print& port, const DateTime& dt);
 
 void setup() {
-  Serial.begin(115200);
+  Serial.begin(115200);  // USB debug log
+  rtcUart.begin(RTC_UART_BAUD, SERIAL_8N1, RTC_UART2_RX, RTC_UART2_TX);
   Wire.begin(I2C_SDA, I2C_SCL);
   rtcMutex = xSemaphoreCreateMutex();
   stateMutex = xSemaphoreCreateMutex();
@@ -77,7 +85,8 @@ void setup() {
 
   xTaskCreatePinnedToCore(taskWebServer, "web-server", 6144, nullptr, 2, nullptr, 1);
   xTaskCreatePinnedToCore(taskSerialRx, "serial-rx", 4096, nullptr, 1, nullptr, 0);
-  xTaskCreatePinnedToCore(taskSerialTx, "serial-tx", 4096, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(taskUart2Tx, "uart2-tx", 4096, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(taskUsbTx, "usb-tx", 4096, nullptr, 1, nullptr, 0);
 }
 
 void handleRoot() {
@@ -175,22 +184,7 @@ void loop() {
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS" (ready for date -s / timedatectl)
 void sendTimeQueryResponse(const DateTime& dt) {
-  Serial.print(dt.year());
-  Serial.print('-');
-  if (dt.month() < 10) Serial.print('0');
-  Serial.print(dt.month());
-  Serial.print('-');
-  if (dt.day() < 10) Serial.print('0');
-  Serial.print(dt.day());
-  Serial.print(' ');
-  if (dt.hour() < 10) Serial.print('0');
-  Serial.print(dt.hour());
-  Serial.print(':');
-  if (dt.minute() < 10) Serial.print('0');
-  Serial.print(dt.minute());
-  Serial.print(':');
-  if (dt.second() < 10) Serial.print('0');
-  Serial.println(dt.second());
+  sendTimeToPort(rtcUart, dt);
 }
 
 void taskWebServer(void* pv) {
@@ -204,10 +198,10 @@ void taskWebServer(void* pv) {
 void taskSerialRx(void* pv) {
   (void)pv;
   for (;;) {
-    if (Serial.available()) {
+    if (rtcUart.available()) {
       String chunk;
-      while (Serial.available()) {
-        chunk += (char)Serial.read();
+      while (rtcUart.available()) {
+        chunk += (char)rtcUart.read();
       }
       if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         lastSerialReceived += chunk;
@@ -221,7 +215,7 @@ void taskSerialRx(void* pv) {
   }
 }
 
-void taskSerialTx(void* pv) {
+void taskUart2Tx(void* pv) {
   (void)pv;
   for (;;) {
     DateTime now(2000, 1, 1, 0, 0, 0);
@@ -232,4 +226,36 @@ void taskSerialTx(void* pv) {
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
+}
+
+void taskUsbTx(void* pv) {
+  (void)pv;
+  for (;;) {
+    DateTime now(2000, 1, 1, 0, 0, 0);
+    if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      now = rtc.now();
+      xSemaphoreGive(rtcMutex);
+      sendTimeToPort(Serial, now);
+    }
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
+void sendTimeToPort(Print& port, const DateTime& dt) {
+  port.print(dt.year());
+  port.print('-');
+  if (dt.month() < 10) port.print('0');
+  port.print(dt.month());
+  port.print('-');
+  if (dt.day() < 10) port.print('0');
+  port.print(dt.day());
+  port.print(' ');
+  if (dt.hour() < 10) port.print('0');
+  port.print(dt.hour());
+  port.print(':');
+  if (dt.minute() < 10) port.print('0');
+  port.print(dt.minute());
+  port.print(':');
+  if (dt.second() < 10) port.print('0');
+  port.println(dt.second());
 }
