@@ -31,6 +31,7 @@ HardwareSerial rtcUart(2);
 #define RECV_BUF_SIZE 256
 String lastSerialReceived;
 String lastWebSetReceived;
+String uart2CommandFeed;
 SemaphoreHandle_t rtcMutex = nullptr;
 SemaphoreHandle_t stateMutex = nullptr;
 
@@ -43,7 +44,12 @@ void taskWebServer(void* pv);
 void taskSerialRx(void* pv);
 void taskUart2Tx(void* pv);
 void taskUsbTx(void* pv);
+void taskUart2SetRx(void* pv);
+void taskUsbSetRx(void* pv);
 void sendTimeToPort(Print& port, const DateTime& dt);
+bool parseStrictSetDatetime(const String& cmd, int& y, int& m, int& d, int& h, int& min, int& s);
+bool applySetCommand(const String& cmd, const char* source);
+void processSetChar(char c, String& frameBuffer, bool& pendingCr, const char* source);
 
 void setup() {
   Serial.begin(115200);  // USB debug log
@@ -94,7 +100,9 @@ void setup() {
 
   xTaskCreatePinnedToCore(taskWebServer, "web-server", 6144, nullptr, 2, nullptr, 1);
   xTaskCreatePinnedToCore(taskSerialRx, "serial-rx", 4096, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(taskUart2SetRx, "uart2-set-rx", 4096, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(taskUart2Tx, "uart2-tx", 4096, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(taskUsbSetRx, "usb-set-rx", 4096, nullptr, 1, nullptr, 1);
   xTaskCreatePinnedToCore(taskUsbTx, "usb-tx", 4096, nullptr, 1, nullptr, 0);
 }
 
@@ -235,8 +243,127 @@ void taskSerialRx(void* pv) {
         if (lastSerialReceived.length() > RECV_BUF_SIZE) {
           lastSerialReceived = lastSerialReceived.substring(lastSerialReceived.length() - RECV_BUF_SIZE);
         }
+        uart2CommandFeed += chunk;
+        if (uart2CommandFeed.length() > (RECV_BUF_SIZE * 2)) {
+          uart2CommandFeed = uart2CommandFeed.substring(uart2CommandFeed.length() - (RECV_BUF_SIZE * 2));
+        }
         xSemaphoreGive(stateMutex);
       }
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+bool parseStrictSetDatetime(const String& cmd, int& y, int& m, int& d, int& h, int& min, int& s) {
+  // Strict payload: "SET YYYY-MM-DD HH:MM:SS"
+  if (cmd.length() != 23 || !cmd.startsWith("SET ")) {
+    return false;
+  }
+  char tail = 0;
+  const int parsed = sscanf(cmd.c_str() + 4, "%d-%d-%d %d:%d:%d%c", &y, &m, &d, &h, &min, &s, &tail);
+  if (parsed != 6) {
+    return false;
+  }
+  return y >= 2000 && y <= 2100 &&
+         m >= 1 && m <= 12 &&
+         d >= 1 && d <= 31 &&
+         h >= 0 && h <= 23 &&
+         min >= 0 && min <= 59 &&
+         s >= 0 && s <= 59;
+}
+
+bool applySetCommand(const String& cmd, const char* source) {
+  int y = 0, m = 0, d = 0, h = 0, min = 0, s = 0;
+  if (!parseStrictSetDatetime(cmd, y, m, d, h, min, s)) {
+    Serial.println(String("SET rejected from ") + source + ": invalid format/value");
+    return false;
+  }
+
+  bool adjusted = false;
+  if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
+    rtc.adjust(DateTime(y, m, d, h, min, s));
+    xSemaphoreGive(rtcMutex);
+    adjusted = true;
+  }
+
+  if (adjusted) {
+    if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
+      lastWebSetReceived = cmd.substring(4);
+      xSemaphoreGive(stateMutex);
+    }
+    Serial.println(String("RTC set via ") + source + ": " + cmd.substring(4));
+  } else {
+    Serial.println(String("SET failed from ") + source + ": RTC mutex timeout");
+  }
+  return adjusted;
+}
+
+void processSetChar(char c, String& frameBuffer, bool& pendingCr, const char* source) {
+  if (c == '\r') {
+    pendingCr = true;
+    return;
+  }
+  if (c == '\n') {
+    if (pendingCr) {
+      applySetCommand(frameBuffer, source);
+      frameBuffer = "";
+      pendingCr = false;
+      return;
+    }
+    // LF without CR is explicitly rejected by contract.
+    Serial.println(String("SET rejected from ") + source + ": expected CRLF");
+    frameBuffer = "";
+    pendingCr = false;
+    return;
+  }
+
+  if (pendingCr) {
+    // CR not followed by LF breaks strict framing.
+    frameBuffer = "";
+    pendingCr = false;
+  }
+
+  if (frameBuffer.length() < 64) {
+    frameBuffer += c;
+  } else {
+    // Drop overlong frames to keep parsing bounded.
+    frameBuffer = "";
+    Serial.println(String("SET rejected from ") + source + ": frame too long");
+  }
+}
+
+void taskUart2SetRx(void* pv) {
+  (void)pv;
+  String localFeed;
+  String frameBuffer;
+  bool pendingCr = false;
+  for (;;) {
+    localFeed = "";
+    if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+      if (uart2CommandFeed.length()) {
+        localFeed = uart2CommandFeed;
+        uart2CommandFeed = "";
+      }
+      xSemaphoreGive(stateMutex);
+    }
+
+    if (localFeed.length()) {
+      for (unsigned i = 0; i < localFeed.length(); i++) {
+        processSetChar(localFeed[i], frameBuffer, pendingCr, "UART2");
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(5));
+  }
+}
+
+void taskUsbSetRx(void* pv) {
+  (void)pv;
+  String frameBuffer;
+  bool pendingCr = false;
+  for (;;) {
+    while (Serial.available()) {
+      const char c = (char)Serial.read();
+      processSetChar(c, frameBuffer, pendingCr, "USB");
     }
     vTaskDelay(pdMS_TO_TICKS(5));
   }
