@@ -82,6 +82,8 @@ button:active{transform:translateY(1px)}
   color:#4ecca3;
   font-size:.92rem;
 }
+.msg.error{color:#ff6b6b}
+.msg.pending{color:#ffd166}
 .kv{
   display:flex;
   gap:.4rem;
@@ -100,12 +102,12 @@ button:active{transform:translateY(1px)}
   </section>
 
   <section class="card">
-    <form method="post" action="/set">
+    <form id="setForm" method="post" action="/set">
       <label for="dt">Set date & time</label>
       <input id="dt" type="datetime-local" name="dt" value="{{INPUT_DATETIME}}" step="1">
       <div class="actions">
-        <button class="btn-primary" type="submit">Set Time Manually</button>
-        <button class="btn-secondary" type="button" onclick="setFromClientNow()">Use This Device Current Time</button>
+        <button id="btnManual" class="btn-primary" type="submit">Set Time Manually</button>
+        <button id="btnClientNow" class="btn-secondary" type="button" onclick="setFromClientNow()">Use This Device Current Time</button>
       </div>
     </form>
   </section>
@@ -130,28 +132,68 @@ function parseRtcDate(text){
   );
 }
 let rtcDisplayDate = null;
+let isSubmitting = false;
 function tickRtcDisplay(){
   if(!rtcDisplayDate) return;
   rtcDisplayDate = new Date(rtcDisplayDate.getTime() + 1000);
   document.getElementById("currentTime").textContent = formatRtcDate(rtcDisplayDate);
 }
+function setStatus(message, state){
+  const status = document.getElementById("statusMsg");
+  status.textContent = message || "";
+  status.className = "msg" + (state ? " " + state : "");
+}
+function setSubmitting(enabled){
+  isSubmitting = enabled;
+  document.getElementById("btnManual").disabled = enabled;
+  document.getElementById("btnClientNow").disabled = enabled;
+}
+async function submitDtValue(dtValue){
+  if(isSubmitting) return;
+  const input = document.getElementById("dt");
+  input.value = dtValue.slice(0,16);
+  setSubmitting(true);
+  setStatus("Saving time to RTC...", "pending");
+  const controller = new AbortController();
+  const timeout = setTimeout(function(){ controller.abort(); }, 5000);
+  try{
+    const res = await fetch("/set?ajax=1", {
+      method: "POST",
+      headers: {"Content-Type":"application/x-www-form-urlencoded"},
+      body: "dt=" + encodeURIComponent(dtValue),
+      signal: controller.signal
+    });
+    const data = await res.json().catch(function(){ return {}; });
+    if(!res.ok || !data.ok){
+      throw new Error(data.error || "Request failed");
+    }
+    setStatus("Time updated.", "");
+    rtcDisplayDate = parseRtcDate(formatRtcDate(new Date(
+      Number(dtValue.slice(0,4)),
+      Number(dtValue.slice(5,7)) - 1,
+      Number(dtValue.slice(8,10)),
+      Number(dtValue.slice(11,13)),
+      Number(dtValue.slice(14,16)),
+      Number(dtValue.slice(17,19) || 0)
+    )));
+    if(rtcDisplayDate){
+      document.getElementById("currentTime").textContent = formatRtcDate(rtcDisplayDate);
+    }
+  }catch(err){
+    const message = (err && err.name === "AbortError")
+      ? "Timed out while saving. Please retry."
+      : "Failed to update time. Check connection and retry.";
+    setStatus(message, "error");
+  }finally{
+    clearTimeout(timeout);
+    setSubmitting(false);
+  }
+}
 function setFromClientNow(){
   const now = new Date();
   const dtFull = now.getFullYear() + "-" + pad2(now.getMonth()+1) + "-" + pad2(now.getDate()) +
                  "T" + pad2(now.getHours()) + ":" + pad2(now.getMinutes()) + ":" + pad2(now.getSeconds());
-  const input = document.getElementById("dt");
-  input.value = dtFull.slice(0,16);
-
-  fetch("/set", {
-    method: "POST",
-    headers: {"Content-Type":"application/x-www-form-urlencoded"},
-    body: "dt=" + encodeURIComponent(dtFull)
-  }).then(function(){
-    window.location.href = "/?ok=1";
-  }).catch(function(){
-    // Fallback to normal form submit if fetch is unavailable.
-    input.form.submit();
-  });
+  submitDtValue(dtFull);
 }
 window.addEventListener("DOMContentLoaded", function(){
   const currentEl = document.getElementById("currentTime");
@@ -159,10 +201,22 @@ window.addEventListener("DOMContentLoaded", function(){
   if(rtcDisplayDate){
     setInterval(tickRtcDisplay, 1000);
   }
+  const form = document.getElementById("setForm");
+  form.addEventListener("submit", function(e){
+    e.preventDefault();
+    const input = document.getElementById("dt");
+    let value = input.value || "";
+    if(value.length === 16) value += ":00";
+    if(!value){
+      setStatus("Please choose a date/time first.", "error");
+      return;
+    }
+    submitDtValue(value);
+  });
 });
 </script>
   <div class="card">
-    <div class="msg">{{STATUS_MSG}}</div>
+    <div id="statusMsg" class="msg">{{STATUS_MSG}}</div>
   </div>
 
   <section class="card">

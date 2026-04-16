@@ -24,7 +24,7 @@ HardwareSerial rtcUart(2);
 #define RTC_UART_BAUD 115200
 
 // WiFi AP for manual date/time set (when RTC battery is dead)
-#define AP_SSID     "RTC-Setup"
+#define AP_SSID_PREFIX "RTC-"
 #define AP_PASSWORD "P@ssw0rd"
 
 // Last received data (shown on webpage)
@@ -71,8 +71,15 @@ void setup() {
   }
 
   // Start WiFi AP for web config
+  char apSsid[24];
+  const uint64_t chipMac = ESP.getEfuseMac();
+  const uint8_t macLsb0 = (uint8_t)(chipMac & 0xFF);
+  const uint8_t macLsb1 = (uint8_t)((chipMac >> 8) & 0xFF);
+  const uint8_t macLsb2 = (uint8_t)((chipMac >> 16) & 0xFF);
+  snprintf(apSsid, sizeof(apSsid), "%s%02X%02X%02X", AP_SSID_PREFIX, macLsb0, macLsb1, macLsb2);
+
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, AP_PASSWORD);
+  WiFi.softAP(apSsid, AP_PASSWORD);
   IPAddress ip = WiFi.softAPIP();
   Serial.print("AP IP: ");
   Serial.println(ip);
@@ -80,7 +87,9 @@ void setup() {
   server.on("/", handleRoot);
   server.on("/set", HTTP_POST, handleSetTime);
   server.begin();
-  Serial.print("Web server started. Connect to " AP_SSID " and open http://");
+  Serial.print("Web server started. Connect to ");
+  Serial.print(apSsid);
+  Serial.print(" and open http://");
   Serial.println(ip);
 
   xTaskCreatePinnedToCore(taskWebServer, "web-server", 6144, nullptr, 2, nullptr, 1);
@@ -144,14 +153,23 @@ void replaceToken(String& source, const char* token, const String& value) {
 }
 
 void handleSetTime() {
+  bool ajax = server.hasArg("ajax") && server.arg("ajax") == "1";
   if (!server.hasArg("dt")) {
-    server.send(400, "text/plain", "Missing dt");
+    if (ajax) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"Missing dt\"}");
+    } else {
+      server.send(400, "text/plain", "Missing dt");
+    }
     return;
   }
   String dtStr = server.arg("dt");
   if (!dtStr.length()) {
-    server.sendHeader("Location", "/?ok=0");
-    server.send(302, "text/plain", "");
+    if (ajax) {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"Empty dt\"}");
+    } else {
+      server.sendHeader("Location", "/?ok=0");
+      server.send(302, "text/plain", "");
+    }
     return;
   }
   // Format: YYYY-MM-DDTHH:MM or YYYY-MM-DDTHH:MM:SS
@@ -165,17 +183,26 @@ void handleSetTime() {
     lastWebSetReceived = dtStr;
     xSemaphoreGive(stateMutex);
   }
-  if (parsed >= 5 &&
+  bool isValid = parsed >= 5 &&
       y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
-      h >= 0 && h <= 23 && min >= 0 && min <= 59 && s >= 0 && s <= 59) {
+      h >= 0 && h <= 23 && min >= 0 && min <= 59 && s >= 0 && s <= 59;
+  if (isValid) {
     if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
       rtc.adjust(DateTime(y, m, d, h, min, s));
       xSemaphoreGive(rtcMutex);
     }
     Serial.println("RTC set via web: " + dtStr);
   }
-  server.sendHeader("Location", "/?ok=1");
-  server.send(302, "text/plain", "");
+  if (ajax) {
+    if (isValid) {
+      server.send(200, "application/json", "{\"ok\":true}");
+    } else {
+      server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid datetime\"}");
+    }
+  } else {
+    server.sendHeader("Location", isValid ? "/?ok=1" : "/?ok=0");
+    server.send(302, "text/plain", "");
+  }
 }
 
 void loop() {
