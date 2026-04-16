@@ -133,10 +133,14 @@ function parseRtcDate(text){
 }
 let rtcDisplayDate = null;
 let isSubmitting = false;
-function tickRtcDisplay(){
-  if(!rtcDisplayDate) return;
-  rtcDisplayDate = new Date(rtcDisplayDate.getTime() + 1000);
-  document.getElementById("currentTime").textContent = formatRtcDate(rtcDisplayDate);
+let isSyncingNow = false;
+const debugRate = {};
+function debugAllow(key, minMs){
+  const now = Date.now();
+  const last = debugRate[key] || 0;
+  if(now - last < minMs) return false;
+  debugRate[key] = now;
+  return true;
 }
 function setStatus(message, state){
   const status = document.getElementById("statusMsg");
@@ -148,44 +152,78 @@ function setSubmitting(enabled){
   document.getElementById("btnManual").disabled = enabled;
   document.getElementById("btnClientNow").disabled = enabled;
 }
+async function syncRtcNow(){
+  if(isSyncingNow || isSubmitting) return;
+  isSyncingNow = true;
+  try{
+    const res = await fetch("/now", { cache: "no-store" });
+    if(!res.ok){
+      if(debugAllow("H1_now_non_ok_" + res.status, 1500)){
+        // #region agent log
+        fetch('http://127.0.0.1:7889/ingest/11ac1495-41f4-49a7-bb95-93f29e2963b0',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'580c5f'},body:JSON.stringify({sessionId:'580c5f',runId:'pre-fix',hypothesisId:'H1',location:'src/webpage_template.h:syncRtcNow',message:'/now returned non-200',data:{status:res.status,isSubmitting:isSubmitting,isSyncingNow:isSyncingNow},timestamp:Date.now()})}).catch(()=>{});
+        // #endregion
+      }
+      return;
+    }
+    const data = await res.json().catch(function(){ return {}; });
+    if(!data.ok || !data.now){
+      if(debugAllow("H4_now_invalid_payload", 1500)){
+        // #region agent log
+        fetch('http://127.0.0.1:7889/ingest/11ac1495-41f4-49a7-bb95-93f29e2963b0',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'580c5f'},body:JSON.stringify({sessionId:'580c5f',runId:'pre-fix',hypothesisId:'H4',location:'src/webpage_template.h:syncRtcNow',message:'/now payload invalid',data:{hasOk:typeof data.ok !== "undefined",hasNow:typeof data.now !== "undefined"},timestamp:Date.now()})}).catch(()=>{});
+        // #endregion
+      }
+      return;
+    }
+    const parsed = parseRtcDate(String(data.now).trim());
+    if(parsed){
+      rtcDisplayDate = parsed;
+      document.getElementById("currentTime").textContent = formatRtcDate(rtcDisplayDate);
+    }
+  }catch(_err){
+    if(debugAllow("H3_now_fetch_throw", 1500)){
+      // #region agent log
+      fetch('http://127.0.0.1:7889/ingest/11ac1495-41f4-49a7-bb95-93f29e2963b0',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'580c5f'},body:JSON.stringify({sessionId:'580c5f',runId:'pre-fix',hypothesisId:'H3',location:'src/webpage_template.h:syncRtcNow',message:'/now fetch threw',data:{name:_err && _err.name ? _err.name : '',message:_err && _err.message ? _err.message : ''},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
+    }
+    // Ignore transient polling failures.
+  }finally{
+    isSyncingNow = false;
+  }
+}
 async function submitDtValue(dtValue){
   if(isSubmitting) return;
   const input = document.getElementById("dt");
   input.value = dtValue.slice(0,16);
   setSubmitting(true);
   setStatus("Saving time to RTC...", "pending");
-  const controller = new AbortController();
-  const timeout = setTimeout(function(){ controller.abort(); }, 5000);
+  // #region agent log
+  fetch('http://127.0.0.1:7889/ingest/11ac1495-41f4-49a7-bb95-93f29e2963b0',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'580c5f'},body:JSON.stringify({sessionId:'580c5f',runId:'pre-fix',hypothesisId:'H2',location:'src/webpage_template.h:submitDtValue',message:'submit start',data:{dtLength:dtValue.length},timestamp:Date.now()})}).catch(()=>{});
+  // #endregion
   try{
     const res = await fetch("/set?ajax=1", {
       method: "POST",
       headers: {"Content-Type":"application/x-www-form-urlencoded"},
       body: "dt=" + encodeURIComponent(dtValue),
-      signal: controller.signal
+      cache: "no-store"
     });
     const data = await res.json().catch(function(){ return {}; });
     if(!res.ok || !data.ok){
+      // #region agent log
+      fetch('http://127.0.0.1:7889/ingest/11ac1495-41f4-49a7-bb95-93f29e2963b0',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'580c5f'},body:JSON.stringify({sessionId:'580c5f',runId:'pre-fix',hypothesisId:'H2',location:'src/webpage_template.h:submitDtValue',message:'submit non-ok response',data:{status:res.status,okFlag:!!data.ok,error:data.error || ''},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
       throw new Error(data.error || "Request failed");
     }
     setStatus("Time updated.", "");
-    rtcDisplayDate = parseRtcDate(formatRtcDate(new Date(
-      Number(dtValue.slice(0,4)),
-      Number(dtValue.slice(5,7)) - 1,
-      Number(dtValue.slice(8,10)),
-      Number(dtValue.slice(11,13)),
-      Number(dtValue.slice(14,16)),
-      Number(dtValue.slice(17,19) || 0)
-    )));
-    if(rtcDisplayDate){
-      document.getElementById("currentTime").textContent = formatRtcDate(rtcDisplayDate);
-    }
+    await syncRtcNow();
   }catch(err){
-    const message = (err && err.name === "AbortError")
-      ? "Timed out while saving. Please retry."
-      : "Failed to update time. Check connection and retry.";
+    if(debugAllow("H3_set_fetch_throw", 1500)){
+      // #region agent log
+      fetch('http://127.0.0.1:7889/ingest/11ac1495-41f4-49a7-bb95-93f29e2963b0',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'580c5f'},body:JSON.stringify({sessionId:'580c5f',runId:'pre-fix',hypothesisId:'H3',location:'src/webpage_template.h:submitDtValue',message:'submit fetch threw',data:{name:err && err.name ? err.name : '',message:err && err.message ? err.message : ''},timestamp:Date.now()})}).catch(()=>{});
+      // #endregion
+    }
+    const message = "Failed to update time. Check connection and retry.";
     setStatus(message, "error");
   }finally{
-    clearTimeout(timeout);
     setSubmitting(false);
   }
 }
@@ -198,9 +236,8 @@ function setFromClientNow(){
 window.addEventListener("DOMContentLoaded", function(){
   const currentEl = document.getElementById("currentTime");
   rtcDisplayDate = parseRtcDate(currentEl.textContent.trim());
-  if(rtcDisplayDate){
-    setInterval(tickRtcDisplay, 1000);
-  }
+  syncRtcNow();
+  setInterval(syncRtcNow, 1000);
   const form = document.getElementById("setForm");
   form.addEventListener("submit", function(e){
     e.preventDefault();

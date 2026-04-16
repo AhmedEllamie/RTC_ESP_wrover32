@@ -19,8 +19,8 @@ HardwareSerial rtcUart(2);
 #define I2C_SDA 21
 #define I2C_SCL 22
 // UART2 pins for time forwarding (change to match your wiring)
-#define RTC_UART2_RX 16
-#define RTC_UART2_TX 17
+#define RTC_UART2_RX 17
+#define RTC_UART2_TX 16
 #define RTC_UART_BAUD 115200
 
 // WiFi AP for manual date/time set (when RTC battery is dead)
@@ -40,6 +40,7 @@ SemaphoreHandle_t uart2Mutex = nullptr;
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS"
 void sendTimeQueryResponse(const DateTime& dt);
 void handleRoot();
+void handleNow();
 void handleSetTime();
 void replaceToken(String& source, const char* token, const String& value);
 void taskWebServer(void* pv);
@@ -96,6 +97,7 @@ void setup() {
   Serial.println(ip);
 
   server.on("/", handleRoot);
+  server.on("/now", HTTP_GET, handleNow);
   server.on("/set", HTTP_POST, handleSetTime);
   server.begin();
   Serial.print("Web server started. Connect to ");
@@ -199,23 +201,42 @@ void handleSetTime() {
   bool isValid = parsed >= 5 &&
       y >= 2000 && y <= 2100 && m >= 1 && m <= 12 && d >= 1 && d <= 31 &&
       h >= 0 && h <= 23 && min >= 0 && min <= 59 && s >= 0 && s <= 59;
-  if (isValid) {
-    if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(200)) == pdTRUE) {
-      rtc.adjust(DateTime(y, m, d, h, min, s));
-      xSemaphoreGive(rtcMutex);
-    }
-    Serial.println("RTC set via web: " + dtStr);
+  bool rtcUpdated = false;
+  if (isValid && xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(300)) == pdTRUE) {
+    rtc.adjust(DateTime(y, m, d, h, min, s));
+    xSemaphoreGive(rtcMutex);
+    rtcUpdated = true;
+    logSetStatus("RTC set via web: " + dtStr);
   }
   if (ajax) {
-    if (isValid) {
-      server.send(200, "application/json", "{\"ok\":true}");
-    } else {
+    if (!isValid) {
       server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid datetime\"}");
+    } else if (!rtcUpdated) {
+      server.send(503, "application/json", "{\"ok\":false,\"error\":\"RTC busy, retry\"}");
+    } else {
+      server.send(200, "application/json", "{\"ok\":true}");
     }
   } else {
-    server.sendHeader("Location", isValid ? "/?ok=1" : "/?ok=0");
+    server.sendHeader("Location", (isValid && rtcUpdated) ? "/?ok=1" : "/?ok=0");
     server.send(302, "text/plain", "");
   }
+}
+
+void handleNow() {
+  DateTime now(2000, 1, 1, 0, 0, 0);
+  if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(150)) != pdTRUE) {
+    server.send(503, "application/json", "{\"ok\":false,\"error\":\"RTC busy\"}");
+    return;
+  }
+  now = rtc.now();
+  xSemaphoreGive(rtcMutex);
+
+  char currentTimeBuf[24];
+  snprintf(currentTimeBuf, sizeof(currentTimeBuf), "%04d-%02d-%02d %02d:%02d:%02d",
+           now.year(), now.month(), now.day(),
+           now.hour(), now.minute(), now.second());
+  String body = String("{\"ok\":true,\"now\":\"") + currentTimeBuf + "\"}";
+  server.send(200, "application/json", body);
 }
 
 void loop() {
@@ -346,7 +367,9 @@ void processSetChar(char c, String& frameBuffer, bool& pendingCr, const char* so
 
 void logSetStatus(const String& message) {
   if (xSemaphoreTake(usbSerialMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-    Serial.println(message);
+    if (Serial.availableForWrite() > (int)message.length() + 2) {
+      Serial.println(message);
+    }
     xSemaphoreGive(usbSerialMutex);
   }
 }
