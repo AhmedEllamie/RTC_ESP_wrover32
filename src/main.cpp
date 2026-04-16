@@ -34,6 +34,8 @@ String lastWebSetReceived;
 String uart2CommandFeed;
 SemaphoreHandle_t rtcMutex = nullptr;
 SemaphoreHandle_t stateMutex = nullptr;
+SemaphoreHandle_t usbSerialMutex = nullptr;
+SemaphoreHandle_t uart2Mutex = nullptr;
 
 // Reply with single line for Linux: "YYYY-MM-DD HH:MM:SS"
 void sendTimeQueryResponse(const DateTime& dt);
@@ -50,6 +52,7 @@ void sendTimeToPort(Print& port, const DateTime& dt);
 bool parseStrictSetDatetime(const String& cmd, int& y, int& m, int& d, int& h, int& min, int& s);
 bool applySetCommand(const String& cmd, const char* source);
 void processSetChar(char c, String& frameBuffer, bool& pendingCr, const char* source);
+void logSetStatus(const String& message);
 
 void setup() {
   Serial.begin(115200);  // USB debug log
@@ -57,8 +60,10 @@ void setup() {
   Wire.begin(I2C_SDA, I2C_SCL);
   rtcMutex = xSemaphoreCreateMutex();
   stateMutex = xSemaphoreCreateMutex();
+  usbSerialMutex = xSemaphoreCreateMutex();
+  uart2Mutex = xSemaphoreCreateMutex();
 
-  if (rtcMutex == nullptr || stateMutex == nullptr) {
+  if (rtcMutex == nullptr || stateMutex == nullptr || usbSerialMutex == nullptr || uart2Mutex == nullptr) {
     while (1)
       delay(10);
   }
@@ -102,7 +107,7 @@ void setup() {
   xTaskCreatePinnedToCore(taskSerialRx, "serial-rx", 4096, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(taskUart2SetRx, "uart2-set-rx", 4096, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(taskUart2Tx, "uart2-tx", 4096, nullptr, 1, nullptr, 0);
-  xTaskCreatePinnedToCore(taskUsbSetRx, "usb-set-rx", 4096, nullptr, 1, nullptr, 1);
+  xTaskCreatePinnedToCore(taskUsbSetRx, "usb-set-rx", 4096, nullptr, 1, nullptr, 0);
   xTaskCreatePinnedToCore(taskUsbTx, "usb-tx", 4096, nullptr, 1, nullptr, 0);
 }
 
@@ -233,11 +238,18 @@ void taskWebServer(void* pv) {
 void taskSerialRx(void* pv) {
   (void)pv;
   for (;;) {
-    if (rtcUart.available()) {
-      String chunk;
-      while (rtcUart.available()) {
-        chunk += (char)rtcUart.read();
+    String chunk;
+    if (xSemaphoreTake(uart2Mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+      if (rtcUart.available()) {
+        // Bound per-iteration work so this task never hogs runtime.
+        size_t budget = 96;
+        while (rtcUart.available() && budget--) {
+          chunk += (char)rtcUart.read();
+        }
       }
+      xSemaphoreGive(uart2Mutex);
+    }
+    if (chunk.length()) {
       if (xSemaphoreTake(stateMutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         lastSerialReceived += chunk;
         if (lastSerialReceived.length() > RECV_BUF_SIZE) {
@@ -275,7 +287,7 @@ bool parseStrictSetDatetime(const String& cmd, int& y, int& m, int& d, int& h, i
 bool applySetCommand(const String& cmd, const char* source) {
   int y = 0, m = 0, d = 0, h = 0, min = 0, s = 0;
   if (!parseStrictSetDatetime(cmd, y, m, d, h, min, s)) {
-    Serial.println(String("SET rejected from ") + source + ": invalid format/value");
+    logSetStatus(String("SET rejected from ") + source + ": invalid format/value");
     return false;
   }
 
@@ -291,9 +303,9 @@ bool applySetCommand(const String& cmd, const char* source) {
       lastWebSetReceived = cmd.substring(4);
       xSemaphoreGive(stateMutex);
     }
-    Serial.println(String("RTC set via ") + source + ": " + cmd.substring(4));
+    logSetStatus(String("RTC set via ") + source + ": " + cmd.substring(4));
   } else {
-    Serial.println(String("SET failed from ") + source + ": RTC mutex timeout");
+    logSetStatus(String("SET failed from ") + source + ": RTC mutex timeout");
   }
   return adjusted;
 }
@@ -311,7 +323,7 @@ void processSetChar(char c, String& frameBuffer, bool& pendingCr, const char* so
       return;
     }
     // LF without CR is explicitly rejected by contract.
-    Serial.println(String("SET rejected from ") + source + ": expected CRLF");
+    logSetStatus(String("SET rejected from ") + source + ": expected CRLF");
     frameBuffer = "";
     pendingCr = false;
     return;
@@ -328,7 +340,14 @@ void processSetChar(char c, String& frameBuffer, bool& pendingCr, const char* so
   } else {
     // Drop overlong frames to keep parsing bounded.
     frameBuffer = "";
-    Serial.println(String("SET rejected from ") + source + ": frame too long");
+    logSetStatus(String("SET rejected from ") + source + ": frame too long");
+  }
+}
+
+void logSetStatus(const String& message) {
+  if (xSemaphoreTake(usbSerialMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+    Serial.println(message);
+    xSemaphoreGive(usbSerialMutex);
   }
 }
 
@@ -361,11 +380,21 @@ void taskUsbSetRx(void* pv) {
   String frameBuffer;
   bool pendingCr = false;
   for (;;) {
-    while (Serial.available()) {
-      const char c = (char)Serial.read();
-      processSetChar(c, frameBuffer, pendingCr, "USB");
+    String chunk;
+    if (xSemaphoreTake(usbSerialMutex, pdMS_TO_TICKS(20)) == pdTRUE) {
+      // Read a bounded chunk quickly, then parse outside lock.
+      size_t budget = 96;
+      while (Serial.available() && budget--) {
+        chunk += (char)Serial.read();
+      }
+      xSemaphoreGive(usbSerialMutex);
     }
-    vTaskDelay(pdMS_TO_TICKS(5));
+    if (chunk.length()) {
+      for (unsigned i = 0; i < chunk.length(); i++) {
+        processSetChar(chunk[i], frameBuffer, pendingCr, "USB");
+      }
+    }
+    vTaskDelay(pdMS_TO_TICKS(2));
   }
 }
 
@@ -376,7 +405,10 @@ void taskUart2Tx(void* pv) {
     if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
       now = rtc.now();
       xSemaphoreGive(rtcMutex);
-      sendTimeQueryResponse(now);
+      if (xSemaphoreTake(uart2Mutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        sendTimeQueryResponse(now);
+        xSemaphoreGive(uart2Mutex);
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
@@ -389,7 +421,10 @@ void taskUsbTx(void* pv) {
     if (xSemaphoreTake(rtcMutex, pdMS_TO_TICKS(100)) == pdTRUE) {
       now = rtc.now();
       xSemaphoreGive(rtcMutex);
-      sendTimeToPort(Serial, now);
+      if (xSemaphoreTake(usbSerialMutex, pdMS_TO_TICKS(30)) == pdTRUE) {
+        sendTimeToPort(Serial, now);
+        xSemaphoreGive(usbSerialMutex);
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(1000));
   }
